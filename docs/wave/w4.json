@@ -1,0 +1,74 @@
+{
+ "signal": [
+  {
+   "name": "aclk",
+   "wave": "PPPPPPP"
+  },
+  {
+   "name": "s_axis_tvalid",
+   "wave": "01....0"
+  },
+  {
+   "name": "s_axis_tdata",
+   "wave": "x====.x",
+   "data": [
+    "D0",
+    "D1",
+    "D2",
+    "E0"
+   ]
+  },
+  {
+   "name": "s_axis_tlast",
+   "wave": "0..10.."
+  },
+  {
+   "name": "s_axis_tready",
+   "wave": "1...01."
+  },
+  {},
+  {
+   "name": "state",
+   "wave": "=...==.",
+   "data": [
+    "DATA",
+    "CRC",
+    "DATA"
+   ]
+  },
+  {
+   "name": "crc",
+   "wave": "=.=====",
+   "data": [
+    "INIT",
+    "C0",
+    "C1",
+    "C2",
+    "INIT",
+    "E0'"
+   ]
+  },
+  {
+   "name": "fifo_wr_en",
+   "wave": "01....0"
+  },
+  {
+   "name": "fifo_wdata",
+   "wave": "x=====x",
+   "data": [
+    "D0",
+    "D1",
+    "D2",
+    "~C2",
+    "E0"
+   ]
+  }
+ ],
+ "head": {
+  "text": "AXIS input / CRC insertion (tick = aclk cycle)",
+  "tick": 0
+ },
+ "config": {
+  "hscale": 1.4
+ }
+}

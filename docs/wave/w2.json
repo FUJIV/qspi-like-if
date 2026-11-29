@@ -1,0 +1,58 @@
+{
+ "signal": [
+  {
+   "name": "SCLK",
+   "wave": "PPPPPP"
+  },
+  {
+   "name": "IO[3:0] (S->M)",
+   "wave": "======",
+   "data": [
+    "a5",
+    "a6",
+    "a7",
+    "b0",
+    "b1",
+    "b2"
+   ]
+  },
+  {
+   "name": "rem",
+   "wave": "======",
+   "data": [
+    "2",
+    "1",
+    "0",
+    "7",
+    "6",
+    "5"
+   ]
+  },
+  {
+   "name": "take",
+   "wave": "0.10.."
+  },
+  {
+   "name": "fifo_rdata",
+   "wave": "=...=.",
+   "data": [
+    "w1",
+    "w2"
+   ]
+  },
+  {
+   "name": "fifo_pop",
+   "wave": "0..10."
+  }
+ ],
+ "head": {
+  "text": "Word boundary : quad, read continues",
+  "tick": 23
+ },
+ "foot": {
+  "text": "w1 (b*) loaded from fifo_rdata at rise#26, popped at rise#27"
+ },
+ "config": {
+  "hscale": 1.7
+ }
+}

@@ -1,0 +1,14 @@
+# simulation outputs (sim/)
+sim/tb.vvp
+sim/out.txt
+sim/sim.log
+sim/in.hex
+sim/expected.txt
+sim/vec_cfg.vh
+sim/log_*.txt
+*.vcd
+*.fst
+# Vivado
+*.jou
+*.log
+.Xil/
