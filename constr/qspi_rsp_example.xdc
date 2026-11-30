@@ -39,10 +39,14 @@ set_input_delay -clock qspi_sclk -clock_fall -max [expr {$M_TCO_MAX + $B_DAT_MAX
 set_input_delay -clock qspi_sclk -clock_fall -min [expr {$M_TCO_MIN + $B_DAT_MIN - $B_CLK_MAX}] [get_ports {qspi_io[0]}]
 
 ## ---- IO timing : response output (IO3..IO0, data and output-enable) ----------
-## Edge aligned: FPGA launches on rising edge N, master samples on rising edge
-## N+1 (setup, 1 period) / rising edge N (hold).
+## Center aligned: the FPGA pad registers (io_o / io_oe) are clocked on the
+## SCLK FALLING edge, the master samples on the next RISING edge.
+## Vivado sees the falling-edge launch FF and automatically checks
+## setup against HALF a period (fall -> next rise) -- no -clock_fall here,
+## because the capture edge (at the master) is the rising edge.
 ## Reference = SCLK rising edge at the FPGA pin. The master's capture edge is
 ## B_CLK EARLIER than that, so the clock trace delay is added.
+## Budget (setup): B_CLK + T_FPGA_CO(fall) + B_DAT + M_TSU <= T_SCLK / 2
 ##   max = M_TSU + B_DAT_MAX + B_CLK_MAX
 ##   min = B_DAT_MIN + B_CLK_MIN - M_TH
 set_output_delay -clock qspi_sclk -max [expr {$M_TSU + $B_DAT_MAX + $B_CLK_MAX}] [get_ports {qspi_io[*]}]
@@ -75,6 +79,8 @@ set_false_path -from [get_ports qspi_cs_n]
 # set_false_path  -hold -from [get_ports qspi_cs_n]
 
 ## ---- IOB packing ------------------------------------------------------------
-## Fix the clock-to-out by packing the output / enable registers into the IOB.
+## Fix the clock-to-out by packing the falling-edge output / enable registers
+## into the IOB (the clock inversion is done inside the IOB).
+## The rising-edge stage (io_o_p_reg / io_oe_p_reg) stays in the fabric.
 set_property IOB TRUE [get_cells -hier -filter {NAME =~ *u_tx/io_o_reg*}]
 set_property IOB TRUE [get_cells -hier -filter {NAME =~ *u_tx/io_oe_reg*}]

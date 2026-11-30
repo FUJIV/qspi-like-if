@@ -5,7 +5,7 @@
    "wave": "PPPPPP"
   },
   {
-   "name": "IO[3:0] (S->M)",
+   "name": "io_o_p (rise)",
    "wave": "======",
    "data": [
     "a5",
@@ -15,6 +15,20 @@
     "b1",
     "b2"
    ]
+  },
+  {
+   "name": "IO[3:0] (pad)",
+   "wave": "==.=.=.=.=.=",
+   "data": [
+    "a4",
+    "a5",
+    "a6",
+    "a7",
+    "b0",
+    "b1",
+    "b2"
+   ],
+   "period": 0.5
   },
   {
    "name": "rem",
@@ -50,7 +64,7 @@
   "tick": 23
  },
  "foot": {
-  "text": "w1 (b*) loaded from fifo_rdata at rise#26, popped at rise#27"
+  "text": "w1 (b*) loaded at rise#26, on the pad from the next falling edge, popped at rise#27 (master samples b0)"
  },
  "config": {
   "hscale": 1.7

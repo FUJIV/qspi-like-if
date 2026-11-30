@@ -1,12 +1,20 @@
 // -----------------------------------------------------------------------------
-// qspi_tx : response serializer  (SCLK rising edge only)
+// qspi_tx : response serializer
+//
+//   Control runs on the SCLK rising edge; the pad registers run on the
+//   SCLK FALLING edge (data/OE change on negedge, master samples on posedge).
+//
+//   rising  edge N  : take / shift -> next chunk prepared in io_o_p/io_oe_p
+//   falling edge N  : io_o/io_oe <= io_o_p/io_oe_p  (drives the pads)
+//   rising  edge N+1: master samples it
 //
 //   take  = start | (data_phase & rem == 0) : load next word on this edge
 //   word  = FIFO head, or UNDERFLOW_WORD when the FIFO is empty
 //   Output order : bit31 first.  QUAD IO3..0=b31..28, DUAL IO1,0=b31,30,
 //                  SPI IO1=b31.
-//   The loaded word is popped on the NEXT edge (pop_pending), so the
-//   master's last sampling edge never consumes an unread word.
+//   The loaded word is popped on the NEXT rising edge (pop_pending), i.e.
+//   the edge on which the master samples its first chunk, so the master's
+//   last sampling edge never consumes an unread word.
 // -----------------------------------------------------------------------------
 module qspi_tx #(
   parameter [31:0] UNDERFLOW_WORD = 32'hFFFF_FFFF
@@ -20,7 +28,7 @@ module qspi_tx #(
   input  wire [31:0] fifo_rdata,
   input  wire        fifo_empty,
   output wire        fifo_pop,     // pop the FIFO head (FWFT: data is used before pop)
-  // pad side
+  // pad side (falling-edge registers)
   output reg  [3:0]  io_o,
   output reg  [3:0]  io_oe
 );
@@ -29,7 +37,9 @@ module qspi_tx #(
 
   reg [31:0] sreg;          // output shift register
   reg [4:0]  rem;           // remaining chunks of current word
-  reg        pop_pending;   // pop the loaded word on the next edge
+  reg        pop_pending;   // pop the loaded word on the next rising edge
+  reg [3:0]  io_o_p;        // next pad data   (rising-edge stage)
+  reg [3:0]  io_oe_p;       // next pad enable (rising-edge stage)
 
   function [3:0] lane_out;
     input [1:0]  m;
@@ -116,23 +126,41 @@ module qspi_tx #(
     end
   end
 
-  // io_o (IOB)
+  // io_o_p (rising-edge stage)
   always @(posedge sclk or posedge arst) begin
     if (arst) begin
-      io_o <= 4'b0000;
+      io_o_p <= 4'b0000;
     end else if (take) begin
-      io_o <= lane_out(mode, word);
+      io_o_p <= lane_out(mode, word);
     end else if (shift) begin
-      io_o <= lane_out(mode, sreg);
+      io_o_p <= lane_out(mode, sreg);
     end
   end
 
-  // io_oe (IOB)
+  // io_oe_p (rising-edge stage)
   always @(posedge sclk or posedge arst) begin
     if (arst) begin
-      io_oe <= 4'b0000;
+      io_oe_p <= 4'b0000;
     end else if (start) begin
-      io_oe <= lane_oe(mode);
+      io_oe_p <= lane_oe(mode);
+    end
+  end
+
+  // io_o (IOB, falling edge)
+  always @(negedge sclk or posedge arst) begin
+    if (arst) begin
+      io_o <= 4'b0000;
+    end else begin
+      io_o <= io_o_p;
+    end
+  end
+
+  // io_oe (IOB, falling edge)
+  always @(negedge sclk or posedge arst) begin
+    if (arst) begin
+      io_oe <= 4'b0000;
+    end else begin
+      io_oe <= io_oe_p;
     end
   end
 

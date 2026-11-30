@@ -280,7 +280,9 @@ module tb_qspi_rsp;
       cs_n   = 1'b1;
       io0_en = 1'b0;
       sclk   = m3;
-      #(CS_HIGH);
+      #(1.0);
+      check_hiz("right after CS# high");
+      #(CS_HIGH - 1.0);
     end
   endtask
 
@@ -325,8 +327,15 @@ module tb_qspi_rsp;
       for (e = 0; e < n; e = e + 1) begin
         io0_en = 1'b0;      // master releases IO0 at the falling edge
         clk_cycle;
-        check_hiz("dummy");
-        rise;
+        check_hiz("dummy (before rising)");
+        // rising edge, then stay Hi-Z for the whole high phase:
+        // the slave may start driving only on the FALLING edge after LAUNCH
+        #(1.0);
+        sclk    = 1'b1;
+        edge_no = edge_no + 1;
+        #(TH - 1.0);
+        check_hiz("dummy (high phase, before falling)");
+        #(1.0);
       end
     end
   endtask
@@ -342,7 +351,16 @@ module tb_qspi_rsp;
         2: if (smp[3:2] !== 2'bzz || ^smp[1:0] === 1'bx) fail("dual lane usage");
         default: if (smp[0] !== 1'bz || smp[3:2] !== 2'bzz || smp[1] === 1'bx || smp[1] === 1'bz) fail("spi lane usage");
       endcase
-      rise;
+      // rising edge (master samples). Data must NOT change at the rising
+      // edge nor during the high phase: the slave updates only on falling.
+      #(1.0);
+      sclk    = 1'b1;
+      edge_no = edge_no + 1;
+      #(1.0);
+      if (qio !== smp) fail("data changed right after the rising edge");
+      #(TH - 2.0);
+      if (qio !== smp) fail("data changed during the high phase");
+      #(1.0);
     end
   endtask
 
