@@ -12,3 +12,10 @@ sim/log_*.txt
 *.jou
 *.log
 .Xil/
+# master / integration simulation outputs
+sim-master/tb.vvp
+sim-master/sim.log
+sim-master/log_*.txt
+sim-integ/tb.vvp
+sim-integ/sim.log
+sim-integ/log_*.txt

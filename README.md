@@ -1,6 +1,14 @@
-# qspi_rsp : QSPI Read応答スレーブ（AXI Stream入力・CRC-32付加）
+# qspi-like-if : QSPIライクなリード専用インタフェース（slave / master）
 
-## 構成
+| 側 | トップ | RTL | 試験 | 仕様書 |
+|---|---|---|---|---|
+| slave | `qspi_rsp`（AXI Stream入力 → QSPI応答、CRC-32付加） | `rtl/` | `sim/` | `docs/design_spec.md` |
+| master | `qspi_rd_master`（AXI-Liteで起動 → QSPIで読み出し → CRC照合 → AXI Stream出力） | `src-master/` | `sim-master/`（単体） | `docs/master_spec.md` |
+| 結合 | master ⇔ slave | － | `sim-integ/` | `docs/master_spec.md` 7.2節 |
+
+以下は主にslave（qspi_rsp）の説明です。masterについては`docs/master_spec.md`を参照してください。
+
+## 構成（slave）
 
 ```
 AXIS(aclk 100MHz) -> axis_crc32_append -> async_fifo -> qspi_slave_core -> QSPI IO
@@ -26,6 +34,10 @@ AXIS(aclk 100MHz) -> axis_crc32_append -> async_fifo -> qspi_slave_core -> QSPI 
 | docs/design_spec.md | 詳細設計仕様書 |
 | docs/timing_constraints.md | タイミング制約（XDC）の解説書。セットアップ／ホールドの図と式の導出 |
 | docs/wave/ | 波形のWaveDromソース（.json）とSVG画像。再描画は `wavedrom-cli -i w1.json -s w1.svg` |
+| src-master/ | master（qspi_rd_master）のRTL。モジュール名は`qspim_`で始まる |
+| sim-master/ | master単体の試験（slaveの動作モデルを使用）、回帰・ミューテーション |
+| sim-integ/ | masterとslaveの結合試験（基板遅延つきバスモデル）、回帰 |
+| docs/master_spec.md | masterの仕様書（レジスタマップ、ステートマシン、波形、検証） |
 
 Verilog-2001で記述し、ベンダプリミティブは使っていません。`qspi_defs.vh`をインクルードパスに含めてください。
 
@@ -111,3 +123,19 @@ python3 mutation.py                   # ミューテーション試験（17種�
 - **期待値**：TB内のスコアボード（全ワード）と、Pythonのzlib（ランダム試験部分）の2系統で比較しています。
 - **ミューテーション試験**：わざとバグを入れたRTL 17種（変更前の立ち上がり出力を含む）で、すべてFAILになることを確認しました。
 - **リソース概算**：Yosysの`synth_xilinx`で、LUT 約410、FF 162（うち立ち下がり7）、RAM64M8 5個です（参考値。正確な値はVivadoで確認してください）。
+
+## master と結合試験
+
+```
+cd sim-master
+./run.sh [seed] [dump]        # master単体（DUMPFILEで名前を変更）
+./run_all.sh                  # 回帰（seed違い、RX_AW=1/4/8）
+python3 mutation.py           # ミューテーション試験（16種）
+
+cd sim-integ
+./run.sh [seed] [dump]        # master + slave 結合
+./run_all.sh                  # 回帰（バッファの大きさ、ダミー1/20、基板の往復遅延2〜13ns）
+```
+
+- **master単体**：5構成すべてPASSしました。ミューテーション試験では、16種すべてを検出しました。
+- **結合試験**：8構成すべてPASSしました。slaveに入れたパケットが、masterからCRCエラーなしで出力されることを、エンドツーエンドで確認しています。アンダーフロー、未定義コマンド、ダミーの不一致、両側のバックプレッシャーも試験しています。
