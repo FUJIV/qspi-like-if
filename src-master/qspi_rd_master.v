@@ -4,8 +4,8 @@
 //   - AXI4-Lite registers (see qspim_axil_regs) : start / status / config
 //   - Read transaction : CS# low, 8-bit command on IO0 (MSB first), DUMMY
 //     cycles, then (LEN + 1) words on 1/2/4 lanes (last word = CRC-32)
-//   - Center aligned : the master drives on SCLK falling edges and samples
-//     on SCLK rising edges (+ optional sample delay)
+//   - Edge aligned : master and slave drive on SCLK rising edges and sample
+//     on the next rising edge (+ optional sample delay on the master)
 //   - SCLK = aclk / (2 * DIV); SPI mode 0 / 3 (CFG.CPOL)
 //   - Received data words are output on AXI4-Stream; TLAST on the last data
 //     word, TUSER[0] = CRC mismatch (valid with TLAST). The CRC word is not

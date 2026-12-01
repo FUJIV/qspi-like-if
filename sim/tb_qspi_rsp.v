@@ -304,62 +304,78 @@ module tb_qspi_rsp;
     end
   endtask
 
-  task cmd_bits;            // send first n bits of cmd (rising edges 1..n)
+  reg [3:0] hp;             // bus value at the end of the previous high phase
+  reg [3:0] lp;             // bus value right after the falling edge
+
+  // command : bit 7 is driven at CS# assertion, the next bit right after each
+  // rising edge (master Tco = 1 ns); IO0 is released on rising edge #8
+  task cmd_bits;
     input [7:0]   cmd;
     input integer n;
     integer e;
     begin
+      io0_en  = 1'b1;
+      io0_drv = cmd[7];
       for (e = 0; e < n; e = e + 1) begin
-        sclk    = 1'b0;
-        io0_en  = 1'b1;
-        io0_drv = cmd[7 - e];
+        sclk = 1'b0;
         #(TH - 1.0);
         if (qio[3:1] !== 3'bzzz) fail("IO3..1 driven during command");
-        rise;
+        #(1.0);
+        sclk    = 1'b1;                     // slave samples bit (7-e)
+        edge_no = edge_no + 1;
+        #(1.0);
+        if (e < 7) io0_drv = cmd[6 - e];
+        else       io0_en  = 1'b0;          // release on rising edge #8
+        #(TH - 1.0);
       end
     end
   endtask
 
-  task dummy_edges;         // n dummy edges, bus must stay Hi-Z
+  // n dummy edges : Hi-Z before every rising edge; Hi-Z during the high phase
+  // except after rising edge LAUNCH, where the slave starts driving
+  task dummy_edges;
     input integer n;
     integer e;
     begin
       for (e = 0; e < n; e = e + 1) begin
-        io0_en = 1'b0;      // master releases IO0 at the falling edge
-        clk_cycle;
+        sclk = 1'b0;
+        #(TH - 1.0);
         check_hiz("dummy (before rising)");
-        // rising edge, then stay Hi-Z for the whole high phase:
-        // the slave may start driving only on the FALLING edge after LAUNCH
         #(1.0);
         sclk    = 1'b1;
         edge_no = edge_no + 1;
         #(TH - 1.0);
-        check_hiz("dummy (high phase, before falling)");
+        if (edge_no == LAUNCH) hp = qio;
+        else check_hiz("dummy (high phase)");
         #(1.0);
       end
     end
   endtask
 
-  // read one chunk; returns lane bits in smp and checks lane usage
+  // read one chunk (master samples just before the rising edge); returns the
+  // lane bits in smp. Edge aligned: the chunk must already be on the bus during
+  // the high phase after the previous rising edge (launched on that edge) and
+  // must not change on the falling edge.
   task read_chunk;
     input integer width;
     begin
-      clk_cycle;
+      sclk = 1'b0;
+      #(1.0);
+      lp = qio;
+      #(TH - 2.0);
       smp = qio;
       case (width)
         4: if (^smp === 1'bx) fail("quad lanes X/Z");
         2: if (smp[3:2] !== 2'bzz || ^smp[1:0] === 1'bx) fail("dual lane usage");
         default: if (smp[0] !== 1'bz || smp[3:2] !== 2'bzz || smp[1] === 1'bx || smp[1] === 1'bz) fail("spi lane usage");
       endcase
-      // rising edge (master samples). Data must NOT change at the rising
-      // edge nor during the high phase: the slave updates only on falling.
+      if (lp !== smp) fail("data changed on the falling edge / during the low phase");
+      if (hp !== smp) fail("data was not launched on the previous rising edge");
       #(1.0);
       sclk    = 1'b1;
       edge_no = edge_no + 1;
-      #(1.0);
-      if (qio !== smp) fail("data changed right after the rising edge");
-      #(TH - 2.0);
-      if (qio !== smp) fail("data changed during the high phase");
+      #(TH - 1.0);
+      hp = qio;
       #(1.0);
     end
   endtask

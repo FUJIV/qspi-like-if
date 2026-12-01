@@ -8,7 +8,7 @@
 ## ---- external parameters [ns] (TBD) -----------------------------------------
 ## master ASIC (QSPI master, drives SCLK)
 set T_SCLK        20.000   ;# SCLK period (50 MHz max)
-set M_TCO_MAX      5.000   ;# master clock-to-out max (IO0, from SCLK falling) TBD
+set M_TCO_MAX      5.000   ;# master clock-to-out max (IO0, from SCLK rising)  TBD
 set M_TCO_MIN      1.000   ;# master clock-to-out min                          TBD
 set M_TSU          2.000   ;# master input setup  (to SCLK rising)             TBD
 set M_TH           1.000   ;# master input hold   (from SCLK rising)           TBD
@@ -30,23 +30,30 @@ create_clock -name qspi_sclk -period $T_SCLK [get_ports qspi_sclk]
 create_clock -name aclk      -period 10.000 [get_ports aclk]
 
 ## ---- IO timing : command input (IO0) -----------------------------------------
-## Master launches IO0 on SCLK falling edge (at the master pin).
-## Reference = SCLK falling edge at the FPGA pin (-clock_fall).
+## Edge aligned: the master launches IO0 on the SCLK RISING edge (at the master
+## pin), the FPGA captures it on the NEXT rising edge.
+## Reference = SCLK rising edge at the FPGA pin (no -clock_fall).
 ## The SCLK edge reaches the FPGA B_CLK later than the master, so it is subtracted.
-##   max = M_TCO_MAX + B_DAT_MAX - B_CLK_MIN
-##   min = M_TCO_MIN + B_DAT_MIN - B_CLK_MAX
-set_input_delay -clock qspi_sclk -clock_fall -max [expr {$M_TCO_MAX + $B_DAT_MAX - $B_CLK_MIN}] [get_ports {qspi_io[0]}]
-set_input_delay -clock qspi_sclk -clock_fall -min [expr {$M_TCO_MIN + $B_DAT_MIN - $B_CLK_MAX}] [get_ports {qspi_io[0]}]
+##   max = M_TCO_MAX + B_DAT_MAX - B_CLK_MIN      (setup : one full period)
+##   min = M_TCO_MIN + B_DAT_MIN - B_CLK_MAX      (hold  : SAME edge)
+## HOLD RISK: the hold check is against the same rising edge that launched the
+## bit. The FPGA capture clock arrives late (IBUF + BUFG insertion, several ns)
+## while the data path from the pin is short, so the hold slack is roughly
+##   min input delay + data path - clock insertion - FF hold
+## and is typically NEGATIVE unless the master's minimum clock-to-out is large.
+## Fixes (see docs/timing_constraints.md 5.4): a larger master M_TCO_MIN
+## (ASIC launch delay), a fixed IDELAY on qspi_io[0], or a capture register in
+## the IOB with a zero-hold-delay setting checked in the timing report.
+set_input_delay -clock qspi_sclk -max [expr {$M_TCO_MAX + $B_DAT_MAX - $B_CLK_MIN}] [get_ports {qspi_io[0]}]
+set_input_delay -clock qspi_sclk -min [expr {$M_TCO_MIN + $B_DAT_MIN - $B_CLK_MAX}] [get_ports {qspi_io[0]}]
 
 ## ---- IO timing : response output (IO3..IO0, data and output-enable) ----------
-## Center aligned: the FPGA pad registers (io_o / io_oe) are clocked on the
-## SCLK FALLING edge, the master samples on the next RISING edge.
-## Vivado sees the falling-edge launch FF and automatically checks
-## setup against HALF a period (fall -> next rise) -- no -clock_fall here,
-## because the capture edge (at the master) is the rising edge.
+## Edge aligned: the FPGA pad registers (io_o / io_oe, IOB) are clocked on the
+## SCLK RISING edge, the master samples on the NEXT rising edge.
 ## Reference = SCLK rising edge at the FPGA pin. The master's capture edge is
 ## B_CLK EARLIER than that, so the clock trace delay is added.
-## Budget (setup): B_CLK + T_FPGA_CO(fall) + B_DAT + M_TSU <= T_SCLK / 2
+## Budget (setup): B_CLK + T_FPGA_CO + B_DAT + M_TSU <= T_SCLK
+## Budget (hold) : B_CLK + T_FPGA_CO(min) + B_DAT >= M_TH
 ##   max = M_TSU + B_DAT_MAX + B_CLK_MAX
 ##   min = B_DAT_MIN + B_CLK_MIN - M_TH
 set_output_delay -clock qspi_sclk -max [expr {$M_TSU + $B_DAT_MAX + $B_CLK_MAX}] [get_ports {qspi_io[*]}]
@@ -79,8 +86,7 @@ set_false_path -from [get_ports qspi_cs_n]
 # set_false_path  -hold -from [get_ports qspi_cs_n]
 
 ## ---- IOB packing ------------------------------------------------------------
-## Fix the clock-to-out by packing the falling-edge output / enable registers
-## into the IOB (the clock inversion is done inside the IOB).
-## The rising-edge stage (io_o_p_reg / io_oe_p_reg) stays in the fabric.
+## Fix the clock-to-out by packing the rising-edge output / enable registers
+## into the IOB.
 set_property IOB TRUE [get_cells -hier -filter {NAME =~ *u_tx/io_o_reg*}]
 set_property IOB TRUE [get_cells -hier -filter {NAME =~ *u_tx/io_oe_reg*}]

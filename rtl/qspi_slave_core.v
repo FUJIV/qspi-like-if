@@ -4,8 +4,8 @@
 //   - qspi_cmd_ctrl : command receive / phase FSM
 //   - qspi_tx       : response serializer and FIFO pop control
 //
-//   Center-aligned output: both master and slave drive data on the SCLK
-//   falling edge and sample on the rising edge. SPI mode 0 / 3 supported.
+//   Edge aligned: both master and slave drive data on the SCLK rising edge
+//   and sample on the next rising edge. SPI mode 0 / 3 supported.
 // -----------------------------------------------------------------------------
 module qspi_slave_core #(
   parameter        DUMMY_CYCLES   = 10,

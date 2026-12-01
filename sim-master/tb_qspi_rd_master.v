@@ -3,12 +3,14 @@
 // tb_qspi_rd_master : self-checking unit testbench of the QSPI read master
 //
 //   The slave side is a behavioural model written here (independent of the
-//   qspi_rsp RTL). It responds like the spec (center aligned: drives on SCLK
-//   falling edges after the dummy cycles, 1/2/4 lanes, bit31 first) with a
+//   qspi_rsp RTL). It responds like the spec (edge aligned: drives on SCLK
+//   rising edges from edge 8+DUMMY on, 1/2/4 lanes, bit31 first) with a
 //   programmable output delay (= lumped round-trip delay) and checks the
 //   master's protocol:
-//     - 8 command bits on IO0 (MSB first), IO0 changes only on SCLK falling
-//       edges (or at CS# assertion), IO0 released after the 8th bit,
+//     - 8 command bits on IO0 (MSB first), sampled with the value the bus had
+//       just before each rising edge (= hold met at the slave); IO0 changes
+//       only at SCLK rising edges or at CS# assertion, IO0 released on rising
+//       edge #8,
 //       IO1..3 never driven by the master, no bus contention
 //     - SCLK idle level = CPOL at CS# edges, high phase = DIV aclk cycles,
 //       low phase >= DIV aclk cycles (longer only when stretched),
@@ -215,6 +217,17 @@ module tb_qspi_rd_master;
     end
   endfunction
 
+  // bus value just before the current simulation time step
+  // (the master changes IO0 in the same step as the SCLK rising edge)
+  reg  [1:0] io0_cur = 2'b00, io0_pre = 2'b00;   // {oe, value}
+  real       t_io0 = -1.0;
+  always @(io[0] or m_io_oe[0]) begin
+    if ($realtime != t_io0) io0_pre = io0_cur;
+    io0_cur = {m_io_oe[0], io[0]};
+    t_io0   = $realtime;
+  end
+  reg  [1:0] io0_before;
+
   // CS# falling
   always @(negedge cs_n) begin
     if (aresetn) begin
@@ -249,7 +262,9 @@ module tb_qspi_rd_master;
     m_active = 1'b0;
   end
 
-  // SCLK rising
+  // SCLK rising : command capture, protocol checks, data launch
+  integer wi, pos, cpw;
+  reg [31:0] wv;
   always @(posedge sclk) begin
     if (!cs_n && aresetn) begin
       if (m_edge == 0) begin
@@ -260,9 +275,10 @@ module tb_qspi_rd_master;
       end
       t_rise = $realtime;
       m_edge = m_edge + 1;
+      io0_before = ($realtime == t_io0) ? io0_pre : io0_cur;
       if (m_edge <= 8) begin
-        if (m_io_oe[0] !== 1'b1) fail("IO0 not driven during command");
-        m_cmd = {m_cmd[6:0], io[0]};
+        if (io0_before[1] !== 1'b1) fail("IO0 not driven during command");
+        m_cmd = {m_cmd[6:0], io0_before[0]};
         if (m_edge == 8) begin
           if (x_mode == MD_SILENT)   m_width = 0;
           else if (m_cmd == 8'h30)   m_width = 4;
@@ -270,24 +286,10 @@ module tb_qspi_rd_master;
           else if (m_cmd == 8'h10)   m_width = 1;
           else                       m_width = 0;
         end
-      end else if (m_io_oe[0] !== 1'b0) begin
-        fail("IO0 still driven by the master after the command");
+      end else if (io0_before[1] !== 1'b0 || m_io_oe[0] !== 1'b0) begin
+        fail("IO0 still driven by the master after rising edge #8");
       end
-    end
-  end
-
-  // SCLK falling : launch the next chunk after the dummy cycles
-  integer wi, pos, cpw;
-  reg [31:0] wv;
-  always @(negedge sclk) begin
-    if (!cs_n && aresetn) begin
-      if (m_nfall > 0 || x_cpol == 0 || m_edge > 0) begin
-        if (($realtime - t_rise) < x_div * TCLK - 0.01 && m_edge > 0) fail("SCLK high phase too short");
-        if (($realtime - t_rise) > x_div * TCLK + 0.01 && m_edge > 0) fail("SCLK high phase too long");
-      end
-      if (m_edge == 0 && ($realtime - t_cs_fall) < x_div * TCLK - 0.01) fail("CS# setup to first falling edge too short");
-      t_fall  = $realtime;
-      m_nfall = m_nfall + 1;
+      // launch the next chunk from rising edge 8+DUMMY on (edge aligned)
       if (m_edge >= 8 + x_dummy && m_width != 0) begin
         cpw = 32 / m_width;
         wi  = m_chunk / cpw;
@@ -300,17 +302,32 @@ module tb_qspi_rd_master;
     end
   end
 
+  // SCLK falling : timing checks only
+  always @(negedge sclk) begin
+    if (!cs_n && aresetn) begin
+      if (m_nfall > 0 || x_cpol == 0 || m_edge > 0) begin
+        if (($realtime - t_rise) < x_div * TCLK - 0.01 && m_edge > 0) fail("SCLK high phase too short");
+        if (($realtime - t_rise) > x_div * TCLK + 0.01 && m_edge > 0) fail("SCLK high phase too long");
+      end
+      if (m_edge == 0 && ($realtime - t_cs_fall) < x_div * TCLK - 0.01) fail("CS# setup to first falling edge too short");
+      t_fall  = $realtime;
+      m_nfall = m_nfall + 1;
+    end
+  end
+
   // DONE (irq) must not come before the CS# high time of this transfer elapsed
   always @(posedge irq) begin
     if (aresetn && !m_first && ($realtime - t_cs_rise) < prev_cshigh * TCLK - 0.01)
       fail("DONE before the configured CS# high time elapsed");
   end
 
-  // master IO0 may change only while SCLK is low (falling edge) or at CS# assertion
+  // master IO0 may change only at an SCLK rising edge or at CS# assertion
+  real t_chg;
   always @(m_io_o[0] or m_io_oe[0]) begin
+    t_chg = $realtime;
     #0.1;
-    if (!cs_n && aresetn && sclk !== 1'b0 && !(m_edge == 0 && m_nfall == 0))
-      fail("master IO0 changed while SCLK high (not on a falling edge)");
+    if (!cs_n && aresetn && t_chg != t_rise && t_chg != t_cs_fall)
+      fail("master IO0 changed outside an SCLK rising edge / CS# assertion");
   end
 
   // static checks
@@ -573,7 +590,7 @@ module tb_qspi_rd_master;
   // ===========================================================================
   // main
   // ===========================================================================
-  integer w, cp, dv, n, md;
+  integer w, cp, dv, n, md, sd;
   reg [31:0] d;
   initial begin
     x_cpol = 0; x_div = 1; x_cshigh = 1; x_dly = 0.0; x_mode = 0; x_dummy = 10; x_nedge = 0;
@@ -616,17 +633,19 @@ module tb_qspi_rd_master;
       for (cp = 0; cp <= 1; cp = cp + 1)
         for (dv = 1; dv <= 3; dv = dv + 1) begin
           xfer((w == 3) ? 8'h30 : (w == 2) ? 8'h20 : 8'h10, w, 1, dv, cp, 0, 10, 8, MD_NORMAL, 2.0 + dv);
-          xfer((w == 3) ? 8'h30 : (w == 2) ? 8'h20 : 8'h10, w, 5, dv, cp, dv - 1, 10, 4, MD_NORMAL, 4.0);
+          xfer((w == 3) ? 8'h30 : (w == 2) ? 8'h20 : 8'h10, w, 5, dv, cp, dv - 1, 10, 4, MD_NORMAL, (dv - 1) * 10.0 + 4.0);
         end
 
     // ---- T3 : sample delay ---------------------------------------------
-    // DIV=3 (half period 30 ns), model delay 35 ns > half period
+    // edge aligned : valid when SDLY*T < delay < SCLK period + SDLY*T
     phase = "T3 sample delay";
-    xfer(8'h30, 3, 8, 3, 0, 0, 10, 8, MD_NEG,    35.0);   // SDLY=0 : too early -> CRC error
-    xfer(8'h30, 3, 8, 3, 0, 1, 10, 8, MD_NORMAL, 35.0);   // SDLY=1 : OK
-    xfer(8'h30, 3, 8, 3, 1, 2, 10, 8, MD_NORMAL, 35.0);   // SDLY=2 : OK (mode 3)
-    xfer(8'h20, 2, 3, 4, 0, 3, 10, 8, MD_NORMAL, 45.0);   // DIV=4, SDLY=3
-    xfer(8'h10, 1, 2, 1, 0, 0, 10, 8, MD_NORMAL, 9.0);    // DIV=1, delay just below 10 ns
+    xfer(8'h30, 3, 8, 1, 0, 0, 10, 8, MD_NEG,    25.0);   // DIV=1 SDLY=0 : data late -> CRC error
+    xfer(8'h30, 3, 8, 1, 0, 1, 10, 8, MD_NORMAL, 25.0);   // DIV=1 SDLY=1 : OK
+    xfer(8'h30, 3, 8, 1, 1, 1, 10, 8, MD_NEG,     5.0);   // DIV=1 SDLY=1 : capture too late -> CRC error
+    xfer(8'h30, 3, 8, 3, 1, 2, 10, 8, MD_NORMAL, 65.0);   // DIV=3 SDLY=2 : OK (mode 3)
+    xfer(8'h20, 2, 3, 4, 0, 3, 10, 8, MD_NORMAL, 45.0);   // DIV=4 SDLY=3
+    xfer(8'h10, 1, 2, 1, 0, 0, 10, 8, MD_NORMAL, 19.0);   // DIV=1 SDLY=0, delay just below the period
+    xfer(8'h10, 1, 2, 1, 0, 0, 10, 8, MD_NORMAL,  0.5);   // DIV=1 SDLY=0, minimal delay
 
     // ---- T4 : dummy cycles -------------------------------------------------
     phase = "T4 dummy";
@@ -647,7 +666,7 @@ module tb_qspi_rd_master;
     tready_mode = 3; full_seen = 1'b0; stall_cnt = 0;
     xfer(8'h30, 3, (1 << `RX_AW) + 20, 1, 0, 0, 10, 8, MD_NORMAL, 3.0);
     tready_mode = 3; full_seen = 1'b0; stall_cnt = 0;
-    xfer(8'h10, 1, (1 << `RX_AW) + 3, 2, 1, 1, 10, 8, MD_NORMAL, 5.0);
+    xfer(8'h10, 1, (1 << `RX_AW) + 3, 2, 1, 1, 10, 8, MD_NORMAL, 15.0);
     tready_mode = 0;
     if (m_stretch == n) fail("SCLK was never stretched under backpressure");
     $display("[TB] stretched low phases seen: %0d", m_stretch - n);
@@ -725,12 +744,13 @@ module tb_qspi_rd_master;
       dv = 1 + (($random(seed) & 32'h7FFF_FFFF) % 4);
       md = (($random(seed) & 7) == 0) ? MD_CRCBAD : MD_NORMAL;
       tready_mode = ($random(seed) & 32'h7FFF_FFFF) % 3;
+      sd = ($random(seed) & 32'h7FFF_FFFF) % dv;
+      // delay inside the valid window SDLY*T .. 2*DIV*T + SDLY*T
       xfer((w == 3) ? 8'h30 : (w == 2) ? 8'h20 : 8'h10, w,
-           1 + (($random(seed) & 32'h7FFF_FFFF) % 40), dv, cp,
-           ($random(seed) & 32'h7FFF_FFFF) % dv,
+           1 + (($random(seed) & 32'h7FFF_FFFF) % 40), dv, cp, sd,
            (($random(seed) & 3) == 0) ? 1 + (($random(seed) & 32'h7FFF_FFFF) % 20) : 10,
            1 + (($random(seed) & 32'h7FFF_FFFF) % 16), md,
-           0.5 + (($random(seed) & 32'h7FFF_FFFF) % (dv * 10 - 1)));
+           sd * 10.0 + 0.5 + (($random(seed) & 32'h7FFF_FFFF) % (dv * 20 - 1)));
     end
     tready_mode = 0;
 
