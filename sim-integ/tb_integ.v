@@ -8,11 +8,17 @@
 //   Board model : SCLK / CS# master->slave delayed by BD_CLK,
 //                 IO lines delayed by BD_DAT in each direction,
 //                 pull-ups at both ends, contention checked at both ends.
+//   Edge aligned: both sides launch on the SCLK rising edge and capture on
+//                 the next one. With zero internal delays the slave command
+//                 capture needs BD_DAT > BD_CLK (hold); a configuration with
+//                 BD_DAT < BD_CLK is run as a negative test (must fail).
+//                 The master sample delay is chosen inside the valid window
+//                 SDLY*T < BD_CLK + BD_DAT < 2*DIV*T + SDLY*T.
 //   Clocks      : master aclk 100 MHz, slave aclk ~100.3 MHz (asynchronous).
 //
 //   Build-time options (-D...):
 //     FIFO_AW (slave buffer, default 6), DUMMY (slave and master, default 10),
-//     RX_AW (master RX FIFO, default 4), BD_CLK / BD_DAT [ns] (default 1.0),
+//     RX_AW (master RX FIFO, default 4), BD_CLK / BD_DAT [ns] (default 1.0 / 1.5),
 //     DIV_MIN (smallest SCLK divider used, default 1), SEED
 //   Run-time : +dump [+dumpfile=x.vcd]
 // -----------------------------------------------------------------------------
@@ -29,7 +35,7 @@
   `define BD_CLK 1.0
 `endif
 `ifndef BD_DAT
-  `define BD_DAT 1.0
+  `define BD_DAT 1.5
 `endif
 `ifndef DIV_MIN
   `define DIV_MIN 1
@@ -45,6 +51,8 @@ module tb_integ;
   localparam        DUMMY    = `DUMMY;
   localparam real   BD_CLK   = `BD_CLK;
   localparam real   BD_DAT   = `BD_DAT;
+  // largest valid master sample delay (1 ns margin): SDLY*10 ns <= round trip - 1 ns
+  localparam integer SDLY_MAX = (BD_CLK + BD_DAT >= 11.0) ? $rtoi((BD_CLK + BD_DAT - 1.0) / 10.0) : 0;
 
   // ===========================================================================
   // clocks / resets
@@ -179,6 +187,14 @@ module tb_integ;
   // bookkeeping
   // ===========================================================================
   integer errors = 0;
+  // stop early once the run is clearly broken (e.g. the negative hold test,
+  // where the slave never answers and the AXIS source would block forever)
+  always @(errors) begin
+    if (errors >= 50) begin
+      $display("too many errors, stopping : tb_errors=%0d", errors);
+      $finish;
+    end
+  end
   integer seed   = `SEED;
   reg [8*48-1:0] phase = "init";
 
@@ -426,6 +442,14 @@ module tb_integ;
     end
   endtask
 
+  // random master sample delay inside the valid window
+  function integer pick_sdly;
+    input integer dummy_arg;
+    begin
+      pick_sdly = ($random(seed) & 32'h7FFF_FFFF) % (SDLY_MAX + 1);
+    end
+  endfunction
+
   // send a packet to the slave and read it back through the master
   task roundtrip;
     input integer width;                   // 1..3
@@ -459,8 +483,8 @@ module tb_integ;
   // ===========================================================================
   integer n, w, cp, dv, ln;
   initial begin
-    $display("[TB] slave FIFO=%0d DUMMY=%0d master RX_AW=%0d BD_CLK=%0.1f BD_DAT=%0.1f DIV_MIN=%0d",
-             SDEPTH, DUMMY, `RX_AW, BD_CLK, BD_DAT, `DIV_MIN);
+    $display("[TB] slave FIFO=%0d DUMMY=%0d master RX_AW=%0d BD_CLK=%0.1f BD_DAT=%0.1f DIV_MIN=%0d SDLY_MAX=%0d",
+             SDEPTH, DUMMY, `RX_AW, BD_CLK, BD_DAT, `DIV_MIN, SDLY_MAX);
     #100 aresetn = 1'b1;
     #300;
 
@@ -473,7 +497,7 @@ module tb_integ;
     for (w = 1; w <= 3; w = w + 1)
       for (cp = 0; cp <= 1; cp = cp + 1)
         for (dv = `DIV_MIN; dv <= `DIV_MIN + 2; dv = dv + 1)
-          roundtrip(w, 1 + (($random(seed) & 32'h7FFF_FFFF) % 6), dv, cp, dv - 1);
+          roundtrip(w, 1 + (($random(seed) & 32'h7FFF_FFFF) % 6), dv, cp, pick_sdly(0));
 
     // ---- I3 : long packets, backpressure on both sides -------------------
     phase = "I3 long";
@@ -481,7 +505,7 @@ module tb_integ;
     roundtrip(3, 100, `DIV_MIN, 0, 0);
     tready_mode = 2;
     roundtrip(3, 200, `DIV_MIN, 1, 0);
-    roundtrip(2, 80,  `DIV_MIN + 1, 0, 1);
+    roundtrip(2, 80,  `DIV_MIN + 1, 0, SDLY_MAX);
     tready_mode = 0;
 
     // ---- I4 : underflow (slave buffer empty) -------------------------------
@@ -514,7 +538,7 @@ module tb_integ;
       ln = 1 + (($random(seed) & 32'h7FFF_FFFF) % (SDEPTH + 20));
       tready_mode = ($random(seed) & 32'h7FFF_FFFF) % 3;
       src_gap = $random(seed) & 1;
-      roundtrip(w, ln, dv, cp, ($random(seed) & 32'h7FFF_FFFF) % dv);
+      roundtrip(w, ln, dv, cp, pick_sdly(0));
     end
     tready_mode = 0;
     src_gap = 1;

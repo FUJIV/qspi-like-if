@@ -18,7 +18,7 @@ MUTANTS = [
     ("MM1", "sample delay ignored", "qspim_rx.v",
      "wire cap = (l_sdly == 4'd0) ? samp_req : rq[l_sdly - 4'd1];", "wire cap = samp_req;"),
     ("MM2", "IO0 released one cycle late", "qspim_seq.v",
-     "end else if (enter_low & (next_k_low > 24'd8)) begin", "end else if (enter_low & (next_k_low > 24'd9)) begin"),
+     "end else if (enter_high & (cyc >= 24'd8)) begin", "end else if (enter_high & (cyc >= 24'd9)) begin"),
     ("MM3", "no SCLK stretching (RX overflow possible)", "qspim_seq.v",
      "wire        stall     = data_edge & ~rx_room;", "wire        stall     = 1'b0;"),
     ("MM4", "CRC compared without final inversion", "qspim_rx.v",
@@ -27,16 +27,16 @@ MUTANTS = [
      "assign wdata       = {is_crc & crc_bad, is_crc, pend};", "assign wdata       = {is_crc & crc_bad, 1'b0, pend};"),
     ("MM6", "SCLK idle level does not track CPOL", "qspim_seq.v",
      "end else if (go | (ns == ST_IDLE)) begin", "end else if (go) begin"),
-    ("MM7", "command bits sent LSB first", "qspim_seq.v",
-     "io0_o <= l_opcode[3'd7 - (next_k_low[2:0] - 3'd1)];", "io0_o <= l_opcode[next_k_low[2:0] - 3'd1];"),
+    ("MM7", "command bit order wrong", "qspim_seq.v",
+     "io0_o <= l_opcode[3'd7 - cyc[2:0]];", "io0_o <= l_opcode[cyc[2:0]];"),
     ("MM8", "one SCLK cycle missing", "qspim_seq.v",
      "wire [23:0] total_cfg = 24'd8 + {16'd0, cfg_dummy}", "wire [23:0] total_cfg = 24'd7 + {16'd0, cfg_dummy}"),
     ("MM9", "CS# high time not enforced", "qspim_seq.v",
      "      ST_GAP:  if (phase_end)            ns = ST_IDLE;", "      ST_GAP:                            ns = ST_IDLE;"),
     ("MM10", "STATUS W1C does not clear DONE", "qspim_axil_regs.v",
      "end else if (wr_status & s_axil_wdata[1]) begin", "end else if (1'b0) begin"),
-    ("MM11", "IO0 updated on the rising edge", "qspim_seq.v",
-     "wire enter_low  = changing & (ns == ST_LOW);", "wire enter_low  = changing & (ns == ST_HIGH);"),
+    ("MM11", "IO0 updated on the falling edge (old center-aligned design)", "qspim_seq.v",
+     "end else if (enter_high & (cyc <= 24'd7)) begin", "end else if (enter_low & (cyc <= 24'd7)) begin"),
     ("MM12", "dual lanes swapped", "qspim_rx.v",
      "2'd2:    shift_in = {sr[29:0], lanes[1:0]};", "2'd2:    shift_in = {sr[29:0], lanes[0], lanes[1]};"),
     # note: loosening rx_room to ">= 1 free word" is an EQUIVALENT mutant (the pending
@@ -49,6 +49,8 @@ MUTANTS = [
      "assign wr_en       = word_done & pend_v;", "assign wr_en       = word_done;"),
     ("MM16", "sample one aclk cycle late when SDLY=0", "qspim_rx.v",
      "wire cap = (l_sdly == 4'd0) ? samp_req : rq[l_sdly - 4'd1];", "wire cap = rq[l_sdly];"),
+    ("MM17", "IO0 released on the falling edge after bit 0", "qspim_seq.v",
+     "end else if (enter_high & (cyc >= 24'd8)) begin", "end else if (enter_low & (cyc >= 24'd8)) begin"),
 ]
 
 

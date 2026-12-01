@@ -4,7 +4,7 @@
 |---|---|
 | 対象RTL | `src-master/`（Verilog-2001） |
 | 対向回路 | `rtl/`のqspi_rsp（slave、`docs/design_spec.md`） |
-| 版 | 1.0（2026-11-30） |
+| 版 | 1.1（2026-12-01） |
 
 ---
 
@@ -16,14 +16,14 @@ slave（qspi_rsp）に対するQSPIのリードマスタです。CPUがAXI4-Lite
 |---|---|
 | 制御IF | AXI4-Liteスレーブ（6本の32bitレジスタ） |
 | データ出力 | AXI4-Streamマスタ（TDATA[31:0]、TVALID、TREADY、TLAST、TUSER[0]） |
-| QSPIのタイミング | センターアライン：SCLKの立ち下がりで出力し、立ち上がりで取り込む（slaveと同じ） |
+| QSPIのタイミング | エッジアライン：SCLKの立ち上がりで出力し、次の立ち上がりで取り込む（slaveと同じ） |
 | SCLK | システムクロック（aclk）を分周。SCLK = aclk / (2 × DIV)。aclk 100MHz、DIV=1で50MHz |
 | SPIモード | Mode 0 / Mode 3（CFG.CPOL） |
 | コマンド | 8bit、IO0、MSBファースト。オペコードと受信の線数（1/2/4）はレジスタで指定 |
 | ダミー | レジスタで指定（slaveのDUMMY_CYCLESと同じ値にする。既定値10） |
 | 読み出し長 | LEN語のデータ＋CRCワード1語。LENはレジスタで指定（パケット長は既知、という前提） |
 | CRC | 受信側で照合する。CRCワードは出力せず、最終データワード（TLAST）のTUSER[0]に照合結果（1 = 不一致）を付ける |
-| サンプル遅延 | 立ち上がりからSDLY aclk後に取り込む（往復遅延の補償用、0〜DIV−1） |
+| サンプル遅延 | 立ち上がりからSDLY aclk後に取り込む（往復遅延の補償用。通常は0） |
 | フロー制御 | AXIS出力が詰まったら、データのサンプルの前でSCLKを止めて待つ（クロックストレッチ）。データは失われない |
 | クロックドメイン | aclkの1つだけ（SCLKもaclkから作るのでCDCなし） |
 | リセット | `aresetn`：非同期アサート・同期解除（内部で同期化） |
@@ -124,7 +124,7 @@ qspi_rd_master          top (IO: i / o / oe)
 | 0x0C | LEN | RW | [15:0] | 1 | データ語数（CRCワードを含まない）。0は1として扱う |
 | 0x10 | CFG | RW | [7:0] DIV | 1 | SCLKの半周期（aclkサイクル数）。0は1として扱う |
 | | | | [8] CPOL | 0 | 0：Mode 0、1：Mode 3 |
-| | | | [15:12] SDLY | 0 | サンプル遅延（aclkサイクル数）。DIV−1以下にすること |
+| | | | [15:12] SDLY | 0 | サンプル遅延（aclkサイクル数）。`SDLY × aclk周期 < 往復遅延の最小値`にすること（5.3節） |
 | | | | [23:16] DUMMY | 10 | ダミーサイクル数（slaveと一致させる） |
 | | | | [31:24] CSHIGH | 8 | 転送後にCS#をHighに保つ最小時間（aclkサイクル数）。0は1として扱う |
 | 0x14 | RXLVL | R | [RX_AW:0] | 0 | RX FIFOにたまっている語数 |
@@ -162,9 +162,9 @@ stateDiagram-v2
 | 状態 | CS# | SCLK | 長さ | 入るときの動作 |
 |---|---|---|---|---|
 | ST_IDLE | 1 | CFG.CPOL | － | － |
-| ST_CSS | 0 | CPOL | DIV | 設定を取り込む。IO0 = OPCODE[7]を駆動 |
-| ST_LOW | 0 | 0 | DIV以上 | 立ち下がり（Mode 0の最初を除く）。サイクルk≦8ならIO0 = OPCODE[8−k]、k = 9でIO0を解放 |
-| ST_HIGH | 0 | 1 | DIV | 立ち上がり#k。k > 8 + DUMMYならデータのサンプル（`samp_req`） |
+| ST_CSS | 0 | CPOL | DIV | 設定を取り込む。IO0 = OPCODE[7]を駆動（CS#アサートと同時） |
+| ST_LOW | 0 | 0 | DIV以上 | 立ち下がり（Mode 0の最初を除く）。IO0は変えない |
+| ST_HIGH | 0 | 1 | DIV | 立ち上がり#k。k≦7ならIO0 = OPCODE[7−k]、k = 8でIO0を解放。k > 8 + DUMMYならデータのサンプル（`samp_req`） |
 | ST_CSH | 0 | CPOL | DIV | Mode 0では最後の立ち下がり |
 | ST_GAP | 1 | CPOL | CSHIGH | CS#のHigh時間を確保する。終わるとDONE |
 
@@ -185,14 +185,15 @@ N = 8 + DUMMY + (LEN + 1) × チャンク数    （チャンク数 = Quad 8 / Du
 <details><summary>WaveDromソース（wave/m1.json）</summary>
 
 ```wavedrom
-{"signal": [{"name": "aclk", "wave": "p............."}, {"name": "start", "wave": "10............"}, {"name": "state", "wave": "==.=.=.=.=.=.=", "data": ["IDLE", "CSS", "LOW", "HIGH", "LOW", "HIGH", "LOW", "HIGH"]}, {"name": "cs_n", "wave": "10............"}, {"name": "sclk", "wave": "0....1.0.1.0.1"}, {"name": "io0 (out)", "wave": "z=.....=...=..", "data": ["c7", "c6", "c5"]}, {"name": "rise#", "wave": "x....=...=...=", "data": ["1", "2", "3"]}], "head": {"text": "Transfer start (DIV=2, mode 0), 1 slot = 1 aclk", "tick": 0}, "foot": {"text": "CS# setup = DIV cycles; IO0 changes on falling edges"}, "config": {"hscale": 1.2}}
+{"signal": [{"name": "aclk", "wave": "p............."}, {"name": "start", "wave": "10............"}, {"name": "state", "wave": "==.=.=.=.=.=.=", "data": ["IDLE", "CSS", "LOW", "HIGH", "LOW", "HIGH", "LOW", "HIGH"]}, {"name": "cs_n", "wave": "10............"}, {"name": "sclk", "wave": "0....1.0.1.0.1"}, {"name": "io0 (out)", "wave": "z=...=...=...=", "data": ["c7", "c6", "c5", "c4"]}, {"name": "rise#", "wave": "x....=...=...=", "data": ["1", "2", "3"]}], "head": {"text": "Transfer start (DIV=2, mode 0), 1 slot = 1 aclk", "tick": 0}, "foot": {"text": "c7 at CS# fall, then IO0 changes with SCLK rising"}, "config": {"hscale": 1.2}}
 ```
 
 </details>
 
 - 状態・SCLK・CS#・IO0は、すべて同じaclkのエッジでレジスタから出ます。
-- IO0のコマンドビットは、ST_LOWに入るとき（立ち下がり）に変わります。
-- slaveは立ち上がり#1〜#8でコマンドを取り込みます。
+- IO0は、CS#アサートと同時にc7を出し、以降はST_HIGHに入るとき（SCLKの立ち上がりと同じaclkエッジ）に次のビットに変わります。
+- slaveは立ち上がり#1〜#8でコマンドを取り込みます。つまり、slaveは**IO0が変わるのと同じ立ち上がりで、前のビットを取り込みます**（エッジアライン）。slave側でホールドが成立するには、slaveに届くIO0の変化がSCLKの立ち上がりより遅い必要があります（6章）。
+- IO0は立ち上がり#8（slaveがc0を取り込むエッジ）で解放します。slaveが駆動を始めるのは立ち上がり#(8＋DUMMY)なので、DUMMY≧1なら衝突しません。
 
 ### 5.3 受信路（qspim_rx）
 
@@ -208,15 +209,19 @@ N = 8 + DUMMY + (LEN + 1) × チャンク数    （チャンク数 = Quad 8 / Du
 <details><summary>WaveDromソース（wave/m2.json）</summary>
 
 ```wavedrom
-{"signal": [{"name": "aclk", "wave": "p........."}, {"name": "state", "wave": "=====..===", "data": ["LOW", "HIGH", "LOW", "HIGH", "LOW", "HIGH", "LOW", "HIGH"]}, {"name": "sclk", "wave": "01010..101"}, {"name": "rx_room", "wave": "1...0.1..."}, {"name": "samp_req", "wave": "1010..1010"}, {"name": "rq[0]", "wave": "01010..101"}, {"name": "cap (SDLY=1)", "wave": "01010..101"}, {"name": "io_i", "wave": "=.=.=...=.", "data": ["d0", "d1", "d2", "d3"]}], "head": {"text": "Sampling (DIV=1, SDLY=1) and SCLK stretch", "tick": 0}, "foot": {"text": "capture = end of the cap cycle (rising edge + SDLY aclk)"}, "config": {"hscale": 1.4}}
+{"signal": [{"name": "aclk", "wave": "p........."}, {"name": "state", "wave": "=====..===", "data": ["LOW", "HIGH", "LOW", "HIGH", "LOW", "HIGH", "LOW", "HIGH"]}, {"name": "sclk", "wave": "01010..101"}, {"name": "rx_room", "wave": "1...0.1..."}, {"name": "samp_req", "wave": "1010..1010"}, {"name": "rq[0]", "wave": "01010..101"}, {"name": "cap (SDLY=1)", "wave": "01010..101"}, {"name": "io_i", "wave": "=.=.=...=.", "data": ["d0", "d1", "d2", "d3"]}], "head": {"text": "Sampling (DIV=1, SDLY=1) and SCLK stretch", "tick": 0}, "foot": {"text": "chunk of rise k: arrives after round trip, captured at rise k+1 + SDLY"}, "config": {"hscale": 1.4}}
 ```
 
 </details>
 
-**SDLYの使い方**：slaveのデータは、SCLKの立ち下がりから往復遅延の後にmasterに届きます。往復遅延が半周期（DIV × aclk周期）を超える場合は、SDLYで取り込みを遅らせます。
+**SDLYの使い方**：slaveは立ち上がりkでチャンクを出し、masterは次の立ち上がりk＋1で取り込みます。データは、立ち上がりkから往復遅延（SCLKの出力遅延 ＋ 基板 ＋ slaveの出力遅延 ＋ 基板）の後にmasterに届き、次のチャンクは立ち上がりk＋1から同じ往復遅延の後に届きます。したがって、取り込み点（立ち上がりk＋1からSDLY aclk後）は次の範囲に入る必要があります。
 
-- **条件**：`往復遅延 < (DIV + SDLY) × aclk周期`、かつ`SDLY ≤ DIV − 1`
-- **後者の理由**：次の立ち下がりより前に取り込むためです。
+- **セットアップ**：`往復遅延(最大) ＋ 入力セットアップ < (2 × DIV ＋ SDLY) × aclk周期`
+- **ホールド**：`SDLY × aclk周期 ＋ 入力ホールド < 往復遅延(最小)`
+
+往復遅延が1周期（2 × DIV × aclk周期）より短ければ、SDLY=0で両方が成立します。通常はSDLY=0で使い、往復遅延が1周期に近い（または超える）場合だけ、ホールドが成立する範囲でSDLYを増やします。
+
+> v1.0（センターアライン）では「往復遅延が半周期を超えたらSDLYで遅らせる」使い方でした。エッジアラインでは、取り込みを遅らせすぎると**次のチャンク**を取り込んでしまうので、SDLYには上限（往復遅延の最小値）があります。
 
 ### 5.4 異常時の動作
 
@@ -234,8 +239,8 @@ N = 8 + DUMMY + (LEN + 1) × チャンク数    （チャンク数 = Quad 8 / Du
 
 - **SCLKの生成方法**：SCLK、CS#、IO0はaclkで動くレジスタから直接出ます。SCLKは「生成クロック」ではなく、ただのデータ出力として扱えます。
 - **SCLKのデューティ比**：High期間とLow期間はどちらもDIV × aclk周期なので、ストレッチ時を除いてデューティ比は50%です。
-- **入力（slave → master）**：IOの取り込みはaclkで行います。条件は、往復遅延（`SCLKの出力遅延 + 基板 + slaveの出力遅延 + 基板 + masterの入力セットアップ`）が`(DIV + SDLY) × aclk周期`に収まることです。
-- **出力（master → slave）**：IO0は立ち下がりで変わり、slaveは半周期後の立ち上がりで取り込みます。
+- **入力（slave → master）**：IOの取り込みはaclkで行います。条件は5.3節のセットアップとホールドの2つです。XDC（`constr/qspi_rd_master_example.xdc`）では、生成クロック`sclk_out`の立ち上がりを基準に入力遅延を指定し、セットアップを`2 × DIV + SDLY`サイクル、ホールドを`2 × DIV − 1`サイクル戻す（ホールドの検査エッジがSDLYになる）マルチサイクル制約で表しています。
+- **出力（master → slave）**：IO0は立ち上がりで変わり、slaveは次の立ち上がりで取り込みます。セットアップは1周期ありますが、**ホールドは同じ立ち上がりで検査されます**。IO0とSCLKは同じaclkエッジでレジスタから出るので、slaveに届く時刻の差はほぼ基板の配線遅延の差だけです。slaveがFPGAの場合、slave内部のクロック挿入遅延（数ns）の分だけホールドが不足します。対策は、IO0の出力をSCLKより遅らせること（ASICなら遅延素子、FPGAならODELAY）、またはslave側でIO0の入力を遅らせること（IDELAY）です。
 - **ASIC化する場合**：IOのレジスタはパッドの近くに置き、SCLKとIOの出力の遅延差（スキュー）を小さくしてください。
 
 ---
@@ -246,7 +251,7 @@ N = 8 + DUMMY + (LEN + 1) × チャンク数    （チャンク数 = Quad 8 / Du
 
 slaveは、テストベンチ内に書いた**独立した動作モデル**です（qspi_rspのRTLは使っていません）。モデルは出力遅延を設定でき、次の項目を検査します。
 
-- コマンドの8ビット、IO0が立ち下がりでしか変わらないこと、8ビット目の後にIO0を解放すること
+- コマンドの8ビット（立ち上がりの直前の値で取り込む）、IO0がSCLKの立ち上がりかCS#アサートのときにしか変わらないこと、立ち上がり#8でIO0を解放すること
 - IO1〜3を駆動しないこと、バス衝突がないこと
 - CS#が変わるときのSCLKのレベル（CPOL）、High期間が正確にDIVであること、Low期間がDIV以上であること（延びるのはストレッチのときだけ）
 - CS#のセットアップ・ホールド、CS#のHigh時間（DONEまでに確保されていること）
@@ -256,7 +261,7 @@ slaveは、テストベンチ内に書いた**独立した動作モデル**で�
 |---|---|
 | R1、R2 | レジスタの既定値、読み書き、予約ビット、未定義アドレス、START=0の書き込み |
 | T1、T2 | 基本動作。線数3種 × CPOL 2種 × DIV 1〜3 × LEN |
-| T3 | サンプル遅延。DIV=3でモデル遅延35ns：SDLY=0ではCRCエラーを検出し、SDLY=1・2では正常 |
+| T3 | サンプル遅延。DIV=1・遅延25ns：SDLY=0では遅すぎてCRCエラー、SDLY=1では正常。DIV=1・遅延5ns・SDLY=1では取り込みが遅すぎてCRCエラー。DIV=3・SDLY=2、DIV=4・SDLY=3、遅延0.5nsと19nsでも正常 |
 | T4 | ダミー1・4・20 |
 | T5 | 長い読み出しとAXISのバックプレッシャー（ランダム、まとまった停止、FIFOが満杯になるまでの停止）。ストレッチが起きることを確認 |
 | T6 | 異常系の注入：CRC破損、データ破損、アンダーフロー、無応答、未定義コマンド2種、その後の復帰 |
@@ -264,16 +269,16 @@ slaveは、テストベンチ内に書いた**独立した動作モデル**で�
 | T8 | CS#のHigh時間（1、40、255）、連続した転送 |
 | T9 | 転送中のSTARTを無視すること、転送中に設定を変えても影響しないこと |
 | T10 | 転送中のリセット |
-| T11 | ランダム試験60回（設定とバックプレッシャーをランダムに選ぶ） |
+| T11 | ランダム試験60回（設定とバックプレッシャーをランダムに選ぶ。モデル遅延は有効範囲の中から選ぶ） |
 
 - **回帰試験**：`sim-master/run_all.sh`で、seed違いとRX_AW=1／4／8の5構成を回します。すべてPASSしました。
-- **ミューテーション試験**：`sim-master/mutation.py`で、masterにバグを入れた16種をすべて検出できることを確認しました。
+- **ミューテーション試験**：`sim-master/mutation.py`で、masterにバグを入れた17種をすべて検出できることを確認しました（v1.1で、IO0を立ち下がりで変える旧動作、立ち下がりで解放する動作などを追加・更新）。
 
 ### 7.2 結合試験（sim-integ）
 
 masterとslave（qspi_rsp）を基板遅延つきのバスモデルでつなぎ、slaveのAXIS入力からmasterのAXIS出力までを、エンドツーエンドで比較します。
 
-- **バスモデル**：SCLKとCS#はmasterからslaveへ、IOは双方向それぞれに遅延させます。両端にプルアップを付け、両端でバス衝突を検査します。
+- **バスモデル**：SCLKとCS#はmasterからslaveへ、IOは双方向それぞれに遅延させます。両端にプルアップを付け、両端でバス衝突を検査します。シミュレーションでは内部遅延が0なので、slaveのコマンドのホールドは「データの遅延 > クロックの遅延」で成立します。既定値はクロック1ns、データ1.5nsです。SDLYは有効範囲の中からランダムに選びます。
 - **クロック**：masterとslaveのaclkは、わずかに周波数の違う非同期です。
 
 | 試験 | 内容 |
@@ -286,7 +291,8 @@ masterとslave（qspi_rsp）を基板遅延つきのバスモデルでつなぎ�
 | I7 | ランダム試験40回 |
 | I8 | 全部読んだ後の状態 |
 
-- **回帰試験**：`sim-integ/run_all.sh`で8構成を回します。バッファの大きさ、ダミー1・20、基板の往復遅延2〜13ns（13nsの場合はDIV≧2）を含みます。すべてPASSしました。
+- **回帰試験**：`sim-integ/run_all.sh`で10構成を回します。バッファの大きさ、ダミー1・20、基板の往復遅延2.5〜17nsを含みます。すべてPASSしました。
+- **負の試験**：データの遅延がクロックの遅延より小さい構成（クロック2ns、データ1ns）では、slaveがコマンドの次のビットを取り込んでしまい、応答しなくなって失敗することを確認しています（`hold_violation`、失敗すればPASS）。
 
 ---
 
@@ -301,4 +307,5 @@ masterとslave（qspi_rsp）を基板遅延つきのバスモデルでつなぎ�
 
 | 版 | 日付 | 内容 |
 |---|---|---|
+| 1.1 | 2026-12-01 | 仕様変更：エッジアラインに変更。IO0はCS#アサート時にc7、以降はSCLKの立ち上がりで変え、立ち上がり#8で解放する。SDLYの条件を変更（上限は往復遅延の最小値）。波形m1、m2と試験を更新 |
 | 1.0 | 2026-11-30 | 初版 |

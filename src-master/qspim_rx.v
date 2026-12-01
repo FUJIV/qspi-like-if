@@ -3,8 +3,11 @@
 //
 //   - Sample delay : the IO lanes are captured SDLY aclk cycles after the
 //                    aclk edge that produced the SCLK rising edge
-//                    (SDLY = 0 : captured on that same edge). Used to
-//                    compensate the round-trip delay. Requirement SDLY <= DIV-1.
+//                    (SDLY = 0 : captured on that same edge).
+//                    Edge aligned: the chunk launched by the slave on rising
+//                    edge k-1 is captured on rising edge k. SDLY must keep the
+//                    capture before the chunk launched on edge k arrives:
+//                    SDLY * T_aclk < round-trip delay (min). Normally 0.
 //   - Word assembly: QUAD IO3..0, DUAL IO1..0, SPI IO1; bit31 first.
 //   - CRC check    : words 0..LEN-1 are data, word LEN is the CRC-32
 //                    (Ethernet/zlib, bytes [31:24] first, == zlib.crc32).

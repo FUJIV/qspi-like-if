@@ -2,15 +2,17 @@
 // qspim_seq : QSPI read-master sequencer (aclk domain)
 //
 //   Generates SCLK (aclk / (2*DIV)), CS# and the command on IO0.
-//   Master drives on SCLK falling edges and samples on rising edges.
+//   Edge aligned: the master drives on SCLK rising edges and samples on the
+//   (next) rising edges.
 //
 //   ST_IDLE  : CS# high, SCLK = CPOL
 //   ST_CSS   : CS# low, SCLK = CPOL, IO0 = cmd[7]          (DIV cycles)
 //   ST_LOW   : SCLK low  phase of cycle k (falling edge on entry)
-//              entry: IO0 = cmd[8-k] (k<=8), IO0 released at k=9
 //              exit to ST_HIGH can be stalled (clock stretch) when the RX
 //              path has no room and rising edge k samples data
 //   ST_HIGH  : SCLK high phase of cycle k (rising edge #k on entry)
+//              entry: IO0 = cmd[7-k] (k<=7), IO0 released at k=8
+//              (the slave samples bit (8-k) of the command on rising edge k)
 //   ST_CSH   : SCLK = CPOL after the last rising edge          (DIV cycles)
 //   ST_GAP   : CS# high, minimum high time                     (CSHIGH cycles)
 //
@@ -109,6 +111,7 @@ module qspim_seq (
 
   wire changing   = (ns != state);
   wire enter_low  = changing & (ns == ST_LOW);
+  wire enter_high = changing & (ns == ST_HIGH);           // rising edge #cyc
   wire [23:0] next_k_low = (state == ST_CSS) ? 24'd1 : (cyc + 24'd1);   // k of the LOW phase being entered
 
   assign samp_req   = (state == ST_LOW) & (ns == ST_HIGH) & data_edge;
@@ -248,24 +251,24 @@ module qspim_seq (
     end
   end
 
-  // io0_o (command bits change on falling edges / at CS# assertion)
+  // io0_o (bit 7 at CS# assertion, then the next bit on each rising edge)
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       io0_o <= 1'b0;
     end else if (go) begin
       io0_o <= cfg_opcode[7];
-    end else if (enter_low & (next_k_low <= 24'd8)) begin
-      io0_o <= l_opcode[3'd7 - (next_k_low[2:0] - 3'd1)];
+    end else if (enter_high & (cyc <= 24'd7)) begin
+      io0_o <= l_opcode[3'd7 - cyc[2:0]];
     end
   end
 
-  // io0_oe (released on the falling edge after the 8th command bit)
+  // io0_oe (released on rising edge #8, on which the slave samples bit 0)
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       io0_oe <= 1'b0;
     end else if (go) begin
       io0_oe <= 1'b1;
-    end else if (enter_low & (next_k_low > 24'd8)) begin
+    end else if (enter_high & (cyc >= 24'd8)) begin
       io0_oe <= 1'b0;
     end else if ((ns == ST_CSH) | (ns == ST_GAP) | (ns == ST_IDLE)) begin
       io0_oe <= 1'b0;
